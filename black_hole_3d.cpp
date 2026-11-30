@@ -2,6 +2,7 @@
 #include <fstream>
 #include <cmath>
 #include <vector>
+#include <GL/glew.h>
 #include <GLFW/glfw3.h>
 #include <glm/glm.hpp>
 using namespace glm;
@@ -115,13 +116,7 @@ double acc_brightness(double r) {
     return brightness;
 }
 
-int main() {
-    int w, h;
-    w = 800;  h = 600;
-
-    Camera cam(50,0,7);
-    vector<unsigned char> img( w * h * 3);
-    
+void render(const Camera& cam, int w, int h, vector<unsigned char>& img) {
     for (int j = 0; j < h; ++j) {  // rows, top to bottom
         for (int i = 0; i < w; ++i) {  // columns, left to right
             dvec2 st = map_to_camera(i,j,w,h);
@@ -158,8 +153,93 @@ int main() {
             img[k] = cr; img[k+1] = cg; img[k+2] = cb; // R,G,B
         }
     }
+}
 
-    std::ofstream f("out.ppm", std::ios::binary);
-    f << "P6\n" << w << " " << h << "\n255\n";
-    f.write((const char*)img.data(), img.size());
+const char* vsSrc = R"(
+#version 430 core
+out vec2 uv;
+void main() {
+    vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+    uv = p;
+    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+})";
+
+const char* fsSrc = R"(
+#version 430 core
+in vec2 uv;
+out vec4 color;
+uniform sampler2D img;
+void main() {
+    color = texture(img, vec2(uv.x, 1.0 - uv.y));
+})";
+
+GLuint compile(GLenum type, const char* src) {
+    GLuint s = glCreateShader(type);
+    glShaderSource(s, 1, &src, nullptr);
+    glCompileShader(s);
+    GLint ok; glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+    if (!ok) { char log[1024]; glGetShaderInfoLog(s, 1024, nullptr, log); std::cerr << log; }
+    return s;
+}
+
+int main() {
+    int w, h;
+    w = 800;  h = 600;
+    Camera cam(50,0,7);
+    vector<unsigned char> img( w * h * 3);
+    render(cam, w, h, img);
+
+    // --- Window + OpenGL context ---
+    glfwInitHint(GLFW_PLATFORM, GLFW_PLATFORM_X11);
+    if (!glfwInit()) { std::cerr << "glfwInit failed\n"; return 1; }
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+
+    glfwWindowHint(GLFW_RESIZABLE, GLFW_FALSE);
+    GLFWwindow* win = glfwCreateWindow(w,h, "Black Hole", nullptr, nullptr);
+    if (!win) { std::cerr << "Window creation failed\n"; glfwTerminate(); return 1; }
+    glfwMakeContextCurrent(win);
+    glfwSwapInterval(1);
+
+    glewExperimental = GL_TRUE;
+    if (glewInit() != GLEW_OK) { std::cerr << "glewInit failed\n"; return 1; }
+    std::cout << "OpenGL " << glGetString(GL_VERSION) << "\n";
+
+    GLuint tex;
+    glGenTextures(1, &tex);                       // get a handle (a number) for a new texture
+    glBindTexture(GL_TEXTURE_2D, tex);            // "the texture we're configuring is tex"
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);        // our rows are tightly packed bytes
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, w, h, 0,
+             GL_RGB, GL_UNSIGNED_BYTE, img.data());   // the actual CPU -> GPU copy
+
+    GLuint prog = glCreateProgram();
+    glAttachShader(prog, compile(GL_VERTEX_SHADER, vsSrc));
+    glAttachShader(prog, compile(GL_FRAGMENT_SHADER, fsSrc));
+    glLinkProgram(prog);
+
+    GLuint vao;
+    glGenVertexArrays(1, &vao);   // required by core OpenGL even though we have no vertex data
+
+    while (!glfwWindowShouldClose(win)) {
+        glClearColor(0.2, 0.0, 0.3, 1.0);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glUseProgram(prog);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glBindVertexArray(vao);
+        glDrawArrays(GL_TRIANGLES, 0, 3);   // draw one triangle covering the window
+
+        glfwSwapBuffers(win);
+        glfwPollEvents();
+    }
+
+    glfwTerminate();
+
+    // std::ofstream f("out.ppm", std::ios::binary);
+    // f << "P6\n" << w << " " << h << "\n255\n";
+    // f.write((const char*)img.data(), img.size());
+    
+    return 0;
 }
