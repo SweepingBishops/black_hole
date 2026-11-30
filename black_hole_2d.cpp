@@ -43,7 +43,7 @@ struct Camera {
     Camera(double x, double y, double z) {
         pos = dvec3(x,y,z);
         forward = - normalize(pos);
-        right = normalize( cross(forward, vec3(0,0,1)) );
+        right = normalize( cross(forward, dvec3(0,0,1)) );
         up = cross(right, forward);
     }
 };
@@ -101,14 +101,27 @@ struct Ray {
 int main() {
     glfwInitHint(GLFW_PLATFORM, GLFW_PLATFORM_X11);   // before glfwInit
     if (!glfwInit()) return 1;
-    GLFWwindow* win = glfwCreateWindow(1000, 600, "Photon orbits", nullptr, nullptr);
+    GLFWwindow* win = glfwCreateWindow(1366, 768, "Photon orbits", nullptr, nullptr);
     if (!win) { glfwTerminate(); return 1; }
     glfwMakeContextCurrent(win);
     glfwSwapInterval(1);                              // vsync, no flicker
 
     vector<Ray> rays;
     double x = -100;
-    for (double b = 0.5; b <= 5; b += 0.1){
+   // Ray ray1(x, 2.602);
+   // ray1.trace();
+   // rays.push_back(ray1);
+    for (double b = 2.61; b <= 4.46; b += 0.01){
+        Ray ray(x, b);
+        ray.trace();
+        rays.push_back(ray);
+    }
+    for (double b = 2.603; b < 2.605; b += 0.002){
+        Ray ray(x, b);
+        ray.trace();
+        rays.push_back(ray);
+    }
+    for (double b = 2.59; b <= 2.598; b += 0.0001){
         Ray ray(x, b);
         ray.trace();
         rays.push_back(ray);
@@ -129,7 +142,6 @@ int main() {
         glClear(GL_COLOR_BUFFER_BIT);
 
         glColor3f(0.2, 0.2, 0.2); drawDisk(r_s);
-        glColor3f(0.1, 1.0, 0.0); drawRing(1.5*r_s);
 
         for (const Ray& ray: rays) {
             if (ray.capture_flag == 1) {
@@ -144,6 +156,7 @@ int main() {
             }
             glEnd();
         }
+        glColor3f(0.1, 1.0, 0.0); drawRing(1.5*r_s);
 
         glfwSwapBuffers(win);
         glfwPollEvents();
