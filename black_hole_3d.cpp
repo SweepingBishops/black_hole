@@ -5,6 +5,8 @@
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
 #include <glm/glm.hpp>
+#define STB_IMAGE_IMPLEMENTATION      // put stb_image's code in this file (do this in exactly one .cpp)
+#include "stb_image.h"
 using namespace glm;
 using std::vector;
 
@@ -188,9 +190,15 @@ uniform float dphi;
 const float PI = 3.14159265;
 const vec3 acc_color = vec3(1.0, 0.6, 0.2);
 
+// --- A second body: a striped planet, fixed in space behind the hole ---
+const vec3  bodyPos = vec3(-40.0, 6.0, 0.00);
+const float bodyR   = 3.0;
+layout(binding = 1) uniform sampler2D earthTex;   // Earth map, on texture unit 1
+
 struct Ray {
     float u, v, u0, phi, u_init, u_c, phi_cross, b;
     vec3 e1, e2;
+    vec3 hitPos;      // where the ray hit the planet
     int result;
 };
 
@@ -205,8 +213,8 @@ Ray makeRay(vec3 pos, vec3 dir) {
     r.e1 = normalize(pos);
     r.e2 = normalize( dir - dot(r.e1,dir)*r.e1 );
 
-    r.phi_cross = atan(-r.e1.z, r.e2.z);
-    if (r.phi_cross < 0) r.phi_cross += PI;
+    r.phi_cross = mod( atan(-r.e1.z, r.e2.z), PI);
+    if (r.phi_cross < 1e-4) r.phi_cross += PI;
 
     r.u_c = 0;
     r.u0 = r.u;
@@ -218,21 +226,39 @@ Ray makeRay(vec3 pos, vec3 dir) {
 vec2 d_dphi(vec2 s) { return vec2(s.y, -s.x + 1.5*r_s*s.x*s.x); }
 
 void rkStep(inout Ray ray) {
+    // Adaptive step. dr/dphi = -v/u^2, so a step h changes r by about |v| h / u^2.
+    // Limit that to 2% of r (i.e. h <= 0.02 u/|v|). This matters for nearly radial
+    // rays (small b): with a fixed dphi they jump across tens of r_s in one step
+    // and skip straight over the planet, which caused the ring pattern.
+    float h = min(dphi, 0.02 * ray.u / (abs(ray.v) + 1e-6));
+
     vec2 k1, k2, k3, k4;
     vec2 coords = vec2(ray.u, ray.v);
     k1 = d_dphi(coords);
-    k2 = d_dphi(coords + dphi/2.0 * k1);
-    k3 = d_dphi(coords + dphi/2.0 * k2);
-    k4 = d_dphi(coords + dphi * k3);
+    k2 = d_dphi(coords + h/2.0 * k1);
+    k3 = d_dphi(coords + h/2.0 * k2);
+    k4 = d_dphi(coords + h * k3);
 
     ray.u0 = ray.u;
-    coords += dphi/6.0 * (k1 + 2*k2 + 2*k3 + k4);
+    coords += h/6.0 * (k1 + 2*k2 + 2*k3 + k4);
     ray.u = coords.x;  ray.v = coords.y;
-    ray.phi += dphi;
+    ray.phi += h;
 
     if (ray.u > 1.0/r_s) ray.result = 1;  // ray entered black hole
-    if (ray.phi - dphi < ray.phi_cross && ray.phi_cross <= ray.phi) {
-        ray.u_c = ray.u0 + (ray.u - ray.u0) * (ray.phi_cross - (ray.phi-dphi))/dphi;
+
+    // Planet: cheap test on r first; only build the 3D position when the ray
+    // is within the planet's range of distances from the hole.
+    float rr = 1.0/ray.u;
+    float bodyDist = length(bodyPos);
+    if (ray.result == 0 && abs(rr - bodyDist) < bodyR) {
+        vec3 p = rr * (cos(ray.phi)*ray.e1 + sin(ray.phi)*ray.e2);
+        if (length(p - bodyPos) < bodyR) {
+            ray.result = 3;   // ray hit the planet
+            ray.hitPos = p;
+        }
+    }
+    if (ray.phi - h < ray.phi_cross && ray.phi_cross <= ray.phi) {
+        ray.u_c = ray.u0 + (ray.u - ray.u0) * (ray.phi_cross - (ray.phi-h))/h;
         if (acc_r_in < 1/ray.u_c && 1/ray.u_c < acc_r_out) {
             ray.result = 2;  // ray hit accretion disk
         } else {
@@ -242,8 +268,11 @@ void rkStep(inout Ray ray) {
 }
 
 int trace(inout Ray ray){
+    // Escape only once the ray is moving outward beyond everything it could still hit:
+    // the camera, the disk, and the far side of the planet.
+    float u_escape = min(min(ray.u_init, 1.0/acc_r_out), 1.0/(length(bodyPos) + bodyR));
     int n = 0;
-    while (ray.result == 0 && !(ray.v < 0.0 && ray.u < min(ray.u_init, 1.0/acc_r_out) ) && n < 5000) {
+    while (ray.result == 0 && !(ray.v < 0.0 && ray.u < u_escape) && n < 5000) {
         rkStep(ray);
         n++;
     }
@@ -279,6 +308,14 @@ void main() {
         float g = sqrt(1.0 - 1.5*r_s/r)
                 / ( sqrt(1.0 - r_s*ray.u_init) * (1.0 + Omega*ray.b*n_z) );
         color = acc_color * acc_brightness(r) * g*g*g*g;
+    } else if (result == 3) {
+        vec3 n = normalize(ray.hitPos - bodyPos);       // surface normal = direction from Earth's centre
+        float lat = asin(clamp(n.z, -1.0, 1.0));        // latitude,  -pi/2 .. pi/2  (z = north)
+        float lon = atan(n.y, n.x);                     // longitude, -pi .. pi
+        // Equirectangular map: x runs -180..180 deg left to right, rows run north (top) to south
+        vec2 tc = vec2(0.5 + lon / (2.0*PI), 0.5 - lat / PI);
+        float shade = 0.35 + 0.65 * max(dot(n, normalize(-bodyPos)), 0.0);  // lit from the hole's direction
+        color = textureLod(earthTex, tc, 0.0).rgb * shade;
     }
     
     imageStore(outImg, px, vec4(color, 1.0));
@@ -295,10 +332,7 @@ GLuint compile(GLenum type, const char* src) {
 
 int main() {
     int w, h;
-    w = 800;  h = 600;
-    Camera cam(50,0,7);
-    // vector<unsigned char> img( w * h * 3);
-    // render(cam, w, h, img);
+    w = 1366;  h = 768;
 
     // --- Window + OpenGL context ---
     glfwInitHint(GLFW_PLATFORM, GLFW_PLATFORM_X11);
@@ -327,6 +361,20 @@ int main() {
              GL_RGBA, GL_UNSIGNED_BYTE, nullptr); // empty texture
     glBindImageTexture(0, tex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8);
 
+    // --- Earth map: load the image file and upload it as a second texture ---
+    int ew, eh, ech;
+    unsigned char* earthData = stbi_load("earth.jpg", &ew, &eh, &ech, 3);   // force 3 channels (RGB)
+    if (!earthData) { std::cerr << "could not load earth.jpg: " << stbi_failure_reason() << "\n"; return 1; }
+    GLuint earthTex;
+    glGenTextures(1, &earthTex);
+    glBindTexture(GL_TEXTURE_2D, earthTex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);         // longitude wraps around
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);  // latitude doesn't
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, ew, eh, 0, GL_RGB, GL_UNSIGNED_BYTE, earthData);
+    stbi_image_free(earthData);      // the GPU has its own copy now
+
     GLuint prog = glCreateProgram();
     glAttachShader(prog, compile(GL_VERTEX_SHADER, vsSrc));
     glAttachShader(prog, compile(GL_FRAGMENT_SHADER, fsSrc));
@@ -339,11 +387,38 @@ int main() {
     GLuint vao;
     glGenVertexArrays(1, &vao);   // required by core OpenGL even though we have no vertex data
 
-    double t0 = glfwGetTime();
-    int frames = 0;
-    bool dirty = true;
+    // --- Camera state: distance, azimuth (around z), elevation (above the disk) ---
+    double camR = 50.0, camAz = 0.0, camEl = radians(0.0);
+    bool dirty = true;            // true = camera changed, image must be recomputed
+
+    double lastT = glfwGetTime();
+    double t0 = lastT;            // for the ms/render printout
+    int renders = 0;
+
     while (!glfwWindowShouldClose(win)) {
+        // --- Keyboard input (polled every loop) ---
+        double now = glfwGetTime();
+        double dt  = now - lastT;          // seconds since the last loop
+        lastT = now;
+
+        double rot = 0.5 * dt;             // 1 radian per second
+        if (glfwGetKey(win, GLFW_KEY_LEFT)  == GLFW_PRESS) { camAz -= rot; dirty = true; }
+        if (glfwGetKey(win, GLFW_KEY_RIGHT) == GLFW_PRESS) { camAz += rot; dirty = true; }
+        if (glfwGetKey(win, GLFW_KEY_UP)    == GLFW_PRESS) { camEl += rot; dirty = true; }
+        if (glfwGetKey(win, GLFW_KEY_DOWN)  == GLFW_PRESS) { camEl -= rot; dirty = true; }
+        if (glfwGetKey(win, GLFW_KEY_W)     == GLFW_PRESS) { camR *= pow(0.5, dt); dirty = true; }  // zoom in
+        if (glfwGetKey(win, GLFW_KEY_O)     == GLFW_PRESS) { camR *= pow(2.0, dt); dirty = true; }  // zoom out
+        if (glfwGetKey(win, GLFW_KEY_ESCAPE) == GLFW_PRESS) glfwSetWindowShouldClose(win, true);
+
+        camEl = clamp(camEl, radians(-89.0), radians(89.0));   // avoid the poles
+        camR  = clamp(camR, 3.0, 500.0);
+
+        // --- Recompute the image only when the camera changed ---
         if (dirty) {
+            Camera cam(camR*cos(camEl)*cos(camAz),
+                       camR*cos(camEl)*sin(camAz),
+                       camR*sin(camEl));
+
             glUseProgram(compProg);
             glUniform3f(glGetUniformLocation(compProg, "camPos"),     cam.pos.x, cam.pos.y, cam.pos.z);
             glUniform3f(glGetUniformLocation(compProg, "camForward"), cam.forward.x, cam.forward.y, cam.forward.z);
@@ -355,35 +430,35 @@ int main() {
             glUniform1f(glGetUniformLocation(compProg, "acc_r_out"), acc_r_out);
             glUniform1f(glGetUniformLocation(compProg, "dphi"), phi_step_size);
 
+            glActiveTexture(GL_TEXTURE1);              // Earth map on unit 1 (shader: binding = 1)
+            glBindTexture(GL_TEXTURE_2D, earthTex);
+            glActiveTexture(GL_TEXTURE0);              // back to unit 0 for the screen texture
+
             glDispatchCompute((w + 15) / 16, (h + 15) / 16, 1);   // number of 16x16 groups
             glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
 
-            glClearColor(0.2, 0.0, 0.3, 1.0);
-            glClear(GL_COLOR_BUFFER_BIT);
-            glUseProgram(prog);
-            glBindTexture(GL_TEXTURE_2D, tex);
-            glBindVertexArray(vao);
-
-
-            glDrawArrays(GL_TRIANGLES, 0, 3);   // draw one triangle covering the window
-            glfwSwapBuffers(win);
             dirty = false;
+            renders++;
         }
 
-        frames++;
+        // --- Draw the texture every loop (cheap); swap waits for vsync ---
+        glClearColor(0.2, 0.0, 0.3, 1.0);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glUseProgram(prog);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glBindVertexArray(vao);
+        glDrawArrays(GL_TRIANGLES, 0, 3);   // draw one triangle covering the window
+        glfwSwapBuffers(win);
+
+        // --- Report how long each ray-traced frame takes (while moving) ---
         double t = glfwGetTime();
-        if (t-t0 >= 1.0) {
-            std::cout << 1000.0 * (t-t0)/frames << "ms/frame\n";
-            frames = 0;  t0 = t;
+        if (t - t0 >= 1.0) {
+            if (renders > 0) std::cout << 1000.0 * (t - t0) / renders << " ms/render\n";
+            renders = 0;  t0 = t;
         }
         glfwPollEvents();
     }
 
     glfwTerminate();
-
-    // std::ofstream f("out.ppm", std::ios::binary);
-    // f << "P6\n" << w << " " << h << "\n255\n";
-    // f.write((const char*)img.data(), img.size());
-    
     return 0;
 }
