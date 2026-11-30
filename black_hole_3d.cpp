@@ -117,7 +117,7 @@ double acc_brightness(double r) {
 
 int main() {
     int w, h;
-    w = 400;  h = 300;
+    w = 800;  h = 600;
 
     Camera cam(50,0,7);
     vector<unsigned char> img( w * h * 3);
@@ -134,13 +134,14 @@ int main() {
                 cr=0;  cg=0;  cb=0;
             }
             else if (result == 0){  // ray escaped
-                double phi_infty = ray.phi + atan2(ray.u,-ray.v);
-                dvec3 dir_out = cos(phi_infty)*ray.e1 + sin(phi_infty)*ray.e2;
-                double th = acos(dir_out.z);
-                double ph = atan2(dir_out.y, dir_out.x);
-                int cell = (int)floor(th / radians(10.0)) + (int)floor(ph/radians(10.0));
-                cr = (cell % 2 == 0) ? 150 : 80;
-                cg = cr;  cb = cr;
+                // double phi_infty = ray.phi + atan2(ray.u,-ray.v);
+                // dvec3 dir_out = cos(phi_infty)*ray.e1 + sin(phi_infty)*ray.e2;
+                // double th = acos(dir_out.z);
+                // double ph = atan2(dir_out.y, dir_out.x);
+                // int cell = (int)floor(th / radians(10.0)) + (int)floor(ph/radians(10.0));
+                // cr = (cell % 2 == 0) ? 150 : 80;
+                // cg = cr;  cb = cr;
+                cr=0; cg=0; cb=0;
                 } else if (result == 2) {
                     double r     = 1/ray.u_c;
                     double Omega = sqrt(r_s / (2*r*r*r));            // Keplerian angular velocity
